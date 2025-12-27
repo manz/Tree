@@ -13,13 +13,43 @@ struct WebContentPanel: View {
     @Environment(\.modelContext) private var modelContext
     @Bindable var navigationState: NavigationState
 
+    // Track which panel is active for the toolbar
+    @State private var activePanelIsPrimary = true
+    @State private var urlText: String = ""
+    @State private var canGoBack: Bool = false
+    @State private var canGoForward: Bool = false
+    @State private var showBlockerPopover: Bool = false
+    @FocusState private var isURLFieldFocused: Bool
+
+    private var activeNode: TreeNode? {
+        activePanelIsPrimary ? navigationState.primaryNode : navigationState.secondaryNode
+    }
+
+    private var activeWebView: WKWebView? {
+        guard let node = activeNode else { return nil }
+        return navigationState.getWebView(for: node)
+    }
+
     var body: some View {
         HStack(spacing: 1) {
             if let primaryNode = navigationState.primaryNode {
                 WebPanel(
                     node: primaryNode,
                     navigationState: navigationState,
-                    isPrimary: true
+                    isPrimary: true,
+                    isActive: activePanelIsPrimary,
+                    onActivate: { activePanelIsPrimary = true },
+                    onURLChange: { url in
+                        if activePanelIsPrimary {
+                            urlText = url.absoluteString
+                        }
+                    },
+                    onNavigationChange: { back, forward in
+                        if activePanelIsPrimary {
+                            canGoBack = back
+                            canGoForward = forward
+                        }
+                    }
                 )
                 .id("primary-\(primaryNode.nodeId)")
                 .frame(minWidth: 400)
@@ -34,11 +64,173 @@ struct WebContentPanel: View {
                 WebPanel(
                     node: secondaryNode,
                     navigationState: navigationState,
-                    isPrimary: false
+                    isPrimary: false,
+                    isActive: !activePanelIsPrimary,
+                    onActivate: { activePanelIsPrimary = false },
+                    onURLChange: { url in
+                        if !activePanelIsPrimary {
+                            urlText = url.absoluteString
+                        }
+                    },
+                    onNavigationChange: { back, forward in
+                        if !activePanelIsPrimary {
+                            canGoBack = back
+                            canGoForward = forward
+                        }
+                    }
                 )
                 .id("secondary-\(secondaryNode.nodeId)")
                 .frame(minWidth: 300)
             }
+        }
+        .onChange(of: activePanelIsPrimary) { _, _ in
+            updateToolbarState()
+        }
+        .onChange(of: navigationState.primaryNode?.nodeId) { _, _ in
+            // Reset to primary when primary changes
+            activePanelIsPrimary = true
+            updateToolbarState()
+        }
+        .onChange(of: navigationState.secondaryNode?.nodeId) { _, newId in
+            // If secondary is closed, switch to primary
+            if newId == nil {
+                activePanelIsPrimary = true
+            }
+            updateToolbarState()
+        }
+        .onAppear {
+            updateToolbarState()
+        }
+        .toolbar {
+            if activeNode != nil {
+                // Navigation buttons
+                ToolbarItemGroup(placement: .navigation) {
+                    Button {
+                        activeWebView?.goBack()
+                        updateNavigationStateDelayed()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                    }
+                    .disabled(!canGoBack)
+                    .help("Back")
+
+                    Button {
+                        activeWebView?.goForward()
+                        updateNavigationStateDelayed()
+                    } label: {
+                        Image(systemName: "chevron.right")
+                    }
+                    .disabled(!canGoForward)
+                    .help("Forward")
+
+                    Button {
+                        activeWebView?.reload()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .help("Reload")
+                }
+
+                // URL field in the center
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 6) {
+                        // Panel indicator when split
+                        if navigationState.secondaryNode != nil {
+                            Text(activePanelIsPrimary ? "L" : "R")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 16, height: 16)
+                                .background(Color.secondary.opacity(0.2))
+                                .clipShape(RoundedRectangle(cornerRadius: 3))
+                        }
+
+                        Image(systemName: activeNode?.url.scheme == "https" ? "lock.fill" : "globe")
+                            .font(.system(size: 11))
+                            .foregroundStyle(activeNode?.url.scheme == "https" ? .green : .secondary)
+
+                        TextField("Enter URL or search", text: $urlText)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 13))
+                            .focused($isURLFieldFocused)
+                            .onSubmit(navigateToURL)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.primary.opacity(0.05))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .frame(minWidth: 200, maxWidth: 600)
+                }
+
+                // Trailing items
+                ToolbarItemGroup(placement: .primaryAction) {
+                    // Ghostery indicator
+                    Button {
+                        showBlockerPopover.toggle()
+                    } label: {
+                        Image(systemName: WebExtensionManager.shared.isLoaded ? "shield.fill" : "shield.slash")
+                            .foregroundStyle(WebExtensionManager.shared.isLoaded ? .green : .secondary)
+                    }
+                    .help(WebExtensionManager.shared.isLoaded ? "Ghostery active" : "Ghostery not loaded")
+                    .popover(isPresented: $showBlockerPopover, arrowEdge: .bottom) {
+                        GhosteryPopover()
+                    }
+
+                    if navigationState.secondaryNode != nil {
+                        Button(action: navigationState.swap) {
+                            Image(systemName: "arrow.left.arrow.right")
+                        }
+                        .help("Swap panels")
+                    }
+
+                    Button(action: closeActivePanel) {
+                        Image(systemName: "xmark")
+                    }
+                    .help("Close panel")
+                }
+            }
+        }
+    }
+
+    private func updateToolbarState() {
+        if let node = activeNode {
+            urlText = node.url.absoluteString
+            canGoBack = activeWebView?.canGoBack ?? false
+            canGoForward = activeWebView?.canGoForward ?? false
+        }
+    }
+
+    private func updateNavigationStateDelayed() {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(100))
+            canGoBack = activeWebView?.canGoBack ?? false
+            canGoForward = activeWebView?.canGoForward ?? false
+        }
+    }
+
+    private func navigateToURL() {
+        var urlString = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if !urlString.contains("://") {
+            if urlString.contains(".") {
+                urlString = "https://\(urlString)"
+            } else {
+                urlString = "https://www.google.com/search?q=\(urlString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? urlString)"
+            }
+        }
+
+        guard let url = URL(string: urlString) else { return }
+
+        activeNode?.url = url
+        activeWebView?.load(URLRequest(url: url))
+        updateNavigationStateDelayed()
+    }
+
+    private func closeActivePanel() {
+        if activePanelIsPrimary {
+            navigationState.closePrimary()
+        } else {
+            navigationState.closeSecondary()
+            activePanelIsPrimary = true
         }
     }
 }
@@ -48,65 +240,29 @@ struct WebPanel: View {
     let node: TreeNode
     @Bindable var navigationState: NavigationState
     let isPrimary: Bool
+    let isActive: Bool
+    let onActivate: () -> Void
+    let onURLChange: (URL) -> Void
+    let onNavigationChange: (Bool, Bool) -> Void
 
-    @State private var urlText: String = ""
     @State private var webView: WKWebView?
-    @State private var canGoBack: Bool = false
-    @State private var canGoForward: Bool = false
     @State private var pendingCredential: (host: String, username: String, password: String)?
     @State private var showSavePrompt: Bool = false
     @State private var hasLoginForm: Bool = false
     @State private var savedCredentials: [CredentialManager.Credential] = []
-    @State private var showAutofillMenu: Bool = false
 
     var body: some View {
         VStack(spacing: 0) {
-            AddressBar(
-                urlText: $urlText,
-                node: node,
-                isPrimary: isPrimary,
-                onNavigate: navigateToURL,
-                onClose: closePanel,
-                onSwap: navigationState.swap,
-                onGoBack: {
-                    webView?.goBack()
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(100))
-                        updateNavigationState()
-                    }
-                },
-                onGoForward: {
-                    webView?.goForward()
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(100))
-                        updateNavigationState()
-                    }
-                },
-                onReload: { webView?.reload() },
-                canGoBack: canGoBack,
-                canGoForward: canGoForward,
-                hasLoginForm: hasLoginForm,
-                savedCredentials: savedCredentials,
-                onAutofill: autofillCredential
-            )
-
-            Divider()
-                .opacity(0.5)
-
             if let wv = webView {
                 WebKitView(
                     webView: wv,
                     onTitleChange: { [weak node] title in
                         node?.title = title
                     },
-                    onURLChange: { [weak node, weak wv] url in
+                    onURLChange: { [weak node] url in
                         if let url {
                             node?.url = url
-                            Task { @MainActor in
-                                urlText = url.absoluteString
-                                canGoBack = wv?.canGoBack ?? false
-                                canGoForward = wv?.canGoForward ?? false
-                            }
+                            onURLChange(url)
                         }
                     },
                     onCreateChild: { url in
@@ -116,8 +272,7 @@ struct WebPanel: View {
                         node?.faviconData = data
                     },
                     onNavigationStateChange: { back, forward in
-                        canGoBack = back
-                        canGoForward = forward
+                        onNavigationChange(back, forward)
                     },
                     onCredentialsCaptured: { host, username, password in
                         handleCredentialsCaptured(host: host, username: username, password: password)
@@ -125,6 +280,9 @@ struct WebPanel: View {
                     onLoginFormDetected: { host in
                         hasLoginForm = true
                         checkForSavedCredentials(host: host)
+                    },
+                    onBecameActive: {
+                        onActivate()
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -150,14 +308,16 @@ struct WebPanel: View {
                 )
             }
         }
-        .background(.ultraThinMaterial)
+        .background(Color.clear)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            onActivate()
+        }
         .task(id: node.nodeId) {
-            urlText = node.url.absoluteString
             webView = navigationState.getWebView(for: node)
-            updateNavigationState()
         }
         .onReceive(NotificationCenter.default.publisher(for: .openWebInspector)) { _ in
-            guard isPrimary, let wv = webView else { return }
+            guard isActive, let wv = webView else { return }
             let inspectorSel = Selector(("_inspector"))
             guard wv.responds(to: inspectorSel),
                   let inspector = wv.perform(inspectorSel)?.takeUnretainedValue() else {
@@ -206,62 +366,6 @@ struct WebPanel: View {
         savedCredentials = CredentialManager.shared.credentials(for: host)
     }
 
-    private func updateNavigationState() {
-        canGoBack = webView?.canGoBack ?? false
-        canGoForward = webView?.canGoForward ?? false
-    }
-
-    private func autofillCredential(_ credential: CredentialManager.Credential) {
-        guard let wv = webView else { return }
-
-        let script = LoginFormScript.autofill(username: credential.username, password: credential.password)
-        wv.evaluateJavaScript(script) { result, error in
-            if let error = error {
-                print("[WebPanel] Autofill failed: \(error)")
-            } else {
-                CredentialManager.shared.markUsed(credential)
-            }
-        }
-    }
-
-    private func navigateToURL() {
-        var urlString = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        // Add https:// if no scheme is present
-        if !urlString.contains("://") {
-            if urlString.contains(".") {
-                urlString = "https://\(urlString)"
-            } else {
-                // Treat as search query
-                urlString = "https://www.google.com/search?q=\(urlString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? urlString)"
-            }
-        }
-
-        guard let url = URL(string: urlString) else { return }
-
-        node.url = url
-        webView?.load(URLRequest(url: url))
-
-        // Update navigation state after a short delay to allow WebKit to update
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(100))
-            updateNavigationState()
-        }
-    }
-
-    private func closePanel() {
-        // Save WebView state before closing
-        if let wv = webView {
-            WebViewStateManager.shared.saveState(of: wv, for: node.nodeId)
-        }
-
-        if isPrimary {
-            navigationState.closePrimary()
-        } else {
-            navigationState.closeSecondary()
-        }
-    }
-
     private func createChildNode(url: URL) {
         let child = TreeNode(url: url, title: "Loading...")
         child.parent = node
@@ -270,146 +374,6 @@ struct WebPanel: View {
 
         navigationState.selectFromBranch(child)
     }
-}
-
-struct AddressBar: View {
-    @Binding var urlText: String
-    let node: TreeNode
-    let isPrimary: Bool
-    let onNavigate: () -> Void
-    let onClose: () -> Void
-    let onSwap: () -> Void
-    let onGoBack: () -> Void
-    let onGoForward: () -> Void
-    let onReload: () -> Void
-    var canGoBack: Bool = false
-    var canGoForward: Bool = false
-    var hasLoginForm: Bool = false
-    var savedCredentials: [CredentialManager.Credential] = []
-    var onAutofill: ((CredentialManager.Credential) -> Void)?
-
-    @FocusState private var isURLFieldFocused: Bool
-    @State private var showBlockerPopover: Bool = false
-    @State private var showCredentialsPopover: Bool = false
-
-    private var isGhosteryLoaded: Bool {
-        WebExtensionManager.shared.isLoaded
-    }
-
-    var body: some View {
-        HStack(spacing: 8) {
-            // Navigation buttons
-            HStack(spacing: 4) {
-                Button(action: onGoBack) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(canGoBack ? .primary : .tertiary)
-                }
-                .buttonStyle(.plain)
-                .frame(width: 24, height: 24)
-                .contentShape(Rectangle())
-                .disabled(!canGoBack)
-
-                Button(action: onGoForward) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(canGoForward ? .primary : .tertiary)
-                }
-                .buttonStyle(.plain)
-                .frame(width: 24, height: 24)
-                .contentShape(Rectangle())
-                .disabled(!canGoForward)
-
-                Button(action: onReload) {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 12, weight: .medium))
-                }
-                .buttonStyle(.plain)
-                .frame(width: 24, height: 24)
-                .contentShape(Rectangle())
-            }
-
-            // URL field
-            HStack(spacing: 6) {
-                Image(systemName: node.url.scheme == "https" ? "lock.fill" : "globe")
-                    .font(.system(size: 11))
-                    .foregroundStyle(node.url.scheme == "https" ? .green : .secondary)
-
-                TextField("Enter URL or search", text: $urlText)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                    .focused($isURLFieldFocused)
-                    .onSubmit(onNavigate)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Color.primary.opacity(0.05))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-
-            // Password autofill button (only show if login form detected and credentials exist)
-            if hasLoginForm && !savedCredentials.isEmpty {
-                Button(action: { showCredentialsPopover.toggle() }) {
-                    Image(systemName: "key.fill")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.orange)
-                }
-                .buttonStyle(.plain)
-                .frame(width: 24, height: 24)
-                .contentShape(Rectangle())
-                .help("Autofill password")
-                .popover(isPresented: $showCredentialsPopover, arrowEdge: .bottom) {
-                    CredentialsPopover(
-                        credentials: savedCredentials,
-                        onSelect: { cred in
-                            onAutofill?(cred)
-                            showCredentialsPopover = false
-                        }
-                    )
-                }
-            }
-
-            // Ghostery indicator
-            Button(action: { showBlockerPopover.toggle() }) {
-                Image(systemName: isGhosteryLoaded ? "shield.fill" : "shield.slash")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(isGhosteryLoaded ? .green : .secondary)
-            }
-            .buttonStyle(.plain)
-            .frame(width: 24, height: 24)
-            .contentShape(Rectangle())
-            .help(isGhosteryLoaded ? "Ghostery active" : "Ghostery not loaded")
-            .popover(isPresented: $showBlockerPopover, arrowEdge: .bottom) {
-                GhosteryPopover()
-            }
-
-            // Panel controls
-            HStack(spacing: 4) {
-                if !isPrimary {
-                    Button(action: onSwap) {
-                        Image(systemName: "arrow.left.arrow.right")
-                            .font(.system(size: 11, weight: .medium))
-                    }
-                    .buttonStyle(.plain)
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
-                    .help("Swap panels")
-                }
-
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .buttonStyle(.plain)
-                .frame(width: 24, height: 24)
-                .contentShape(Rectangle())
-                .help("Close panel")
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.ultraThinMaterial)
-    }
-
 }
 
 // MARK: - Credential UI Components

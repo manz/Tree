@@ -75,8 +75,15 @@ struct TreeApp: App {
                 .keyboardShortcut("w", modifiers: .command)
             }
 
-            CommandGroup(after: .textEditing) {
-                Button("Find...") {
+            CommandGroup(after: .sidebar) {
+                Button("Toggle Sidebar") {
+                    NotificationCenter.default.post(name: .toggleSidebar, object: nil)
+                }
+                .keyboardShortcut("s", modifiers: [.command, .control])
+
+                Divider()
+
+                Button("Open Location...") {
                     NotificationCenter.default.post(name: .showSearch, object: nil)
                 }
                 .keyboardShortcut("k", modifiers: [.command, .shift])
@@ -119,4 +126,5 @@ extension Notification.Name {
     static let closeTab = Notification.Name("closeTab")
     static let showSearch = Notification.Name("showSearch")
     static let openWebInspector = Notification.Name("openWebInspector")
+    static let toggleSidebar = Notification.Name("toggleSidebar")
 }

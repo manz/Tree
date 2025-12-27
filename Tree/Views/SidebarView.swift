@@ -51,11 +51,11 @@ struct SidebarView: View {
         .listStyle(.sidebar)
         .frame(minWidth: 220)
         .toolbar {
-            ToolbarItem(placement: .automatic) {
+            ToolbarItem(placement: .primaryAction) {
                 Button(action: createNewSession) {
                     Label("New Session", systemImage: "plus")
                 }
-                .help("Create new browsing session")
+                .help("New Session")
             }
         }
         .contextMenu {

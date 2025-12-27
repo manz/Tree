@@ -25,15 +25,6 @@ struct BrowserView: View {
                 WebContentPanel(navigationState: navigationState)
             }
             .navigationSplitViewStyle(.balanced)
-            .toolbar {
-                ToolbarItem(placement: .navigation) {
-                    Button(action: { navigationState.showSearch() }) {
-                        Label("Search", systemImage: "magnifyingglass")
-                    }
-                    .keyboardShortcut("k", modifiers: [.command, .shift])
-                    .help("Search pages (⌘K)")
-                }
-            }
 
             // Search overlay
             if navigationState.isSearchVisible {
@@ -60,6 +51,11 @@ struct BrowserView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .newWindow)) { _ in
             // New window is handled by the system
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .toggleSidebar)) { _ in
+            withAnimation {
+                columnVisibility = columnVisibility == .all ? .detailOnly : .all
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .closeTab)) { _ in
             // Save state before closing

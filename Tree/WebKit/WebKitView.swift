@@ -17,6 +17,7 @@ struct WebKitView: NSViewRepresentable {
     let onNavigationStateChange: ((Bool, Bool) -> Void)?  // canGoBack, canGoForward
     let onCredentialsCaptured: ((String, String, String) -> Void)?  // host, username, password
     let onLoginFormDetected: ((String) -> Void)?  // host
+    let onBecameActive: (() -> Void)?  // Called when WebView gains focus
 
     init(
         webView: WKWebView,
@@ -26,7 +27,8 @@ struct WebKitView: NSViewRepresentable {
         onFaviconChange: @escaping (Data?) -> Void,
         onNavigationStateChange: ((Bool, Bool) -> Void)? = nil,
         onCredentialsCaptured: ((String, String, String) -> Void)? = nil,
-        onLoginFormDetected: ((String) -> Void)? = nil
+        onLoginFormDetected: ((String) -> Void)? = nil,
+        onBecameActive: (() -> Void)? = nil
     ) {
         self.webView = webView
         self.onTitleChange = onTitleChange
@@ -36,9 +38,10 @@ struct WebKitView: NSViewRepresentable {
         self.onNavigationStateChange = onNavigationStateChange
         self.onCredentialsCaptured = onCredentialsCaptured
         self.onLoginFormDetected = onLoginFormDetected
+        self.onBecameActive = onBecameActive
     }
 
-    func makeNSView(context: Context) -> WKWebView {
+    func makeNSView(context: Context) -> WebViewContainer {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         context.coordinator.webViewRef = webView
@@ -60,28 +63,35 @@ struct WebKitView: NSViewRepresentable {
             return event
         }
 
-        return webView
+        // Wrap in container that monitors focus
+        let container = WebViewContainer(webView: webView)
+        container.onBecameActive = onBecameActive
+        context.coordinator.containerRef = container
+        return container
     }
 
-    func updateNSView(_ nsView: WKWebView, context: Context) {
+    func updateNSView(_ nsView: WebViewContainer, context: Context) {
         context.coordinator.onTitleChange = onTitleChange
         context.coordinator.onURLChange = onURLChange
         context.coordinator.onCreateChild = onCreateChild
         context.coordinator.onFaviconChange = onFaviconChange
         context.coordinator.onNavigationStateChange = onNavigationStateChange
 
+        // Update focus callback
+        nsView.onBecameActive = onBecameActive
+
         // Update login handler callbacks
-        if let handler = nsView.loginMessageHandler {
+        if let handler = nsView.webView.loginMessageHandler {
             handler.onCredentialsCaptured = onCredentialsCaptured
             handler.onLoginFormDetected = onLoginFormDetected
         }
 
         // Ensure delegates are set (in case webView was reused)
-        if nsView.navigationDelegate == nil {
-            nsView.navigationDelegate = context.coordinator
+        if nsView.webView.navigationDelegate == nil {
+            nsView.webView.navigationDelegate = context.coordinator
         }
-        if nsView.uiDelegate == nil {
-            nsView.uiDelegate = context.coordinator
+        if nsView.webView.uiDelegate == nil {
+            nsView.webView.uiDelegate = context.coordinator
         }
     }
 
@@ -104,6 +114,7 @@ struct WebKitView: NSViewRepresentable {
         var onFaviconChange: (Data?) -> Void
         var onNavigationStateChange: ((Bool, Bool) -> Void)?
         weak var webViewRef: WKWebView?
+        weak var containerRef: WebViewContainer?
 
         private var titleObservation: NSKeyValueObservation?
         private var urlObservation: NSKeyValueObservation?
@@ -330,6 +341,96 @@ struct WebKitView: NSViewRepresentable {
                     completionHandler(nil)
                 }
             }
+        }
+    }
+}
+
+// MARK: - WebView Container for Focus Detection
+
+/// Container view that wraps WKWebView and monitors focus changes
+final class WebViewContainer: NSView {
+    let webView: WKWebView
+    var onBecameActive: (() -> Void)?
+
+    private var windowObservation: NSObjectProtocol?
+
+    init(webView: WKWebView) {
+        self.webView = webView
+        super.init(frame: .zero)
+
+        // Add WebView as subview
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: topAnchor),
+            webView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            webView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: trailingAnchor)
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+
+        // Remove old observer
+        if let obs = windowObservation {
+            NotificationCenter.default.removeObserver(obs)
+            windowObservation = nil
+        }
+
+        // Add new observer for window's first responder changes
+        guard let window = self.window else { return }
+
+        windowObservation = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            self?.checkFirstResponder()
+        }
+
+        // Also observe when first responder changes within the window
+        // We do this by checking on mouse down
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
+        // When mouse down happens in our view hierarchy, we're becoming active
+        onBecameActive?()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        // Let the WebView handle all events, but trigger our callback first
+        let result = super.hitTest(point)
+        if result != nil && result != self {
+            // Click is going to a subview (the webview or its children)
+            DispatchQueue.main.async { [weak self] in
+                self?.onBecameActive?()
+            }
+        }
+        return result
+    }
+
+    private func checkFirstResponder() {
+        guard let window = self.window else { return }
+        // Check if the first responder is within our webview hierarchy
+        var responder = window.firstResponder
+        while let current = responder {
+            if current === webView {
+                onBecameActive?()
+                return
+            }
+            responder = current.nextResponder
+        }
+    }
+
+    deinit {
+        if let obs = windowObservation {
+            NotificationCenter.default.removeObserver(obs)
         }
     }
 }
