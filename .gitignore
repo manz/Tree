@@ -1,0 +1,14 @@
+# Build artifacts
+GhosteryExtension/
+
+# Xcode
+*.xcuserstate
+xcuserdata/
+DerivedData/
+
+# Dependencies
+Dependencies/Ghostery/node_modules/
+Dependencies/Ghostery/dist/
+
+# macOS
+.DS_Store

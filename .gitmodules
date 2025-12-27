@@ -1,0 +1,3 @@
+[submodule "Dependencies/Ghostery"]
+	path = Dependencies/Ghostery
+	url = https://github.com/ghostery/ghostery-extension.git
