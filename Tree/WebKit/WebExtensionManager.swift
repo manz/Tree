@@ -62,8 +62,8 @@ final class WebExtensionManager: NSObject, WKWebExtensionControllerDelegate {
             // Grant permissions that Ghostery needs
             let permissions: [WKWebExtension.Permission] = [
                 .activeTab, .tabs, .cookies, .webNavigation,
-                .webRequest, .declarativeNetRequest, .scripting,
-                .storage, .alarms
+                .webRequest, .declarativeNetRequest, .declarativeNetRequestWithHostAccess,
+                .scripting, .storage, .alarms
             ]
             for permission in permissions {
                 context.setPermissionStatus(.grantedExplicitly, for: permission)

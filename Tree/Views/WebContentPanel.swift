@@ -19,6 +19,7 @@ struct WebContentPanel: View {
     @State private var canGoBack: Bool = false
     @State private var canGoForward: Bool = false
     @State private var showBlockerPopover: Bool = false
+    @State private var savedCredentials: [CredentialManager.Credential] = []
     @FocusState private var isURLFieldFocused: Bool
 
     private var activeNode: TreeNode? {
@@ -101,6 +102,9 @@ struct WebContentPanel: View {
         .onAppear {
             updateToolbarState()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .reloadPage)) { _ in
+            activeWebView?.reload()
+        }
         .toolbar {
             if activeNode != nil {
                 // Navigation buttons
@@ -154,15 +158,26 @@ struct WebContentPanel: View {
                             .focused($isURLFieldFocused)
                             .onSubmit(navigateToURL)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color.primary.opacity(0.05))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .frame(minWidth: 200, maxWidth: 600)
+                    .frame(width: 400)
                 }
 
                 // Trailing items
                 ToolbarItemGroup(placement: .primaryAction) {
+                    // Autofill credentials
+                    if !savedCredentials.isEmpty {
+                        Menu {
+                            ForEach(savedCredentials) { credential in
+                                Button(action: { autofillCredential(credential) }) {
+                                    Label(credential.username, systemImage: "person.fill")
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "key.fill")
+                                .foregroundStyle(.orange)
+                        }
+                        .help("Autofill password")
+                    }
+
                     // Ghostery indicator
                     Button {
                         showBlockerPopover.toggle()
@@ -196,6 +211,14 @@ struct WebContentPanel: View {
             urlText = node.url.absoluteString
             canGoBack = activeWebView?.canGoBack ?? false
             canGoForward = activeWebView?.canGoForward ?? false
+            // Check for saved credentials for this host
+            if let host = node.url.host {
+                savedCredentials = CredentialManager.shared.credentials(for: host)
+            } else {
+                savedCredentials = []
+            }
+        } else {
+            savedCredentials = []
         }
     }
 
@@ -233,6 +256,37 @@ struct WebContentPanel: View {
             activePanelIsPrimary = true
         }
     }
+
+    private func autofillCredential(_ credential: CredentialManager.Credential) {
+        guard let wv = activeWebView else { return }
+
+        let script = """
+        (function() {
+            var inputs = document.querySelectorAll('input');
+            for (var i = 0; i < inputs.length; i++) {
+                var input = inputs[i];
+                var type = (input.type || '').toLowerCase();
+                var name = (input.name || '').toLowerCase();
+                var id = (input.id || '').toLowerCase();
+
+                if (type === 'email' || type === 'text' || name.includes('user') || name.includes('email') || name.includes('login') || id.includes('user') || id.includes('email') || id.includes('login')) {
+                    input.value = '\(credential.username.replacingOccurrences(of: "'", with: "\\'"))';
+                    input.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+                if (type === 'password') {
+                    input.value = '\(credential.password.replacingOccurrences(of: "'", with: "\\'"))';
+                    input.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+            }
+        })();
+        """
+
+        wv.evaluateJavaScript(script) { _, error in
+            if let error = error {
+                print("[WebContentPanel] Autofill error: \(error)")
+            }
+        }
+    }
 }
 
 struct WebPanel: View {
@@ -248,8 +302,6 @@ struct WebPanel: View {
     @State private var webView: WKWebView?
     @State private var pendingCredential: (host: String, username: String, password: String)?
     @State private var showSavePrompt: Bool = false
-    @State private var hasLoginForm: Bool = false
-    @State private var savedCredentials: [CredentialManager.Credential] = []
 
     var body: some View {
         VStack(spacing: 0) {
@@ -277,10 +329,7 @@ struct WebPanel: View {
                     onCredentialsCaptured: { host, username, password in
                         handleCredentialsCaptured(host: host, username: username, password: password)
                     },
-                    onLoginFormDetected: { host in
-                        hasLoginForm = true
-                        checkForSavedCredentials(host: host)
-                    },
+                    onLoginFormDetected: { _ in },
                     onBecameActive: {
                         onActivate()
                     }
@@ -316,30 +365,6 @@ struct WebPanel: View {
         .task(id: node.nodeId) {
             webView = navigationState.getWebView(for: node)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openWebInspector)) { _ in
-            guard isActive, let wv = webView else { return }
-            let inspectorSel = Selector(("_inspector"))
-            guard wv.responds(to: inspectorSel),
-                  let inspector = wv.perform(inspectorSel)?.takeUnretainedValue() else {
-                print("[WebPanel] No _inspector")
-                return
-            }
-
-            // Show first
-            let showSel = Selector(("show"))
-            if inspector.responds(to: showSel) {
-                _ = inspector.perform(showSel)
-            }
-
-            // Then detach to separate window after a brief delay
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                let detachSel = Selector(("detach"))
-                if inspector.responds(to: detachSel) {
-                    print("[WebPanel] Calling detach")
-                    _ = inspector.perform(detachSel)
-                }
-            }
-        }
     }
 
     private func handleCredentialsCaptured(host: String, username: String, password: String) {
@@ -356,14 +381,9 @@ struct WebPanel: View {
     private func saveCredential(host: String, username: String, password: String) {
         do {
             try CredentialManager.shared.save(host: host, username: username, password: password)
-            checkForSavedCredentials(host: host)
         } catch {
             print("[WebPanel] Failed to save credential: \(error)")
         }
-    }
-
-    private func checkForSavedCredentials(host: String) {
-        savedCredentials = CredentialManager.shared.credentials(for: host)
     }
 
     private func createChildNode(url: URL) {
@@ -372,7 +392,14 @@ struct WebPanel: View {
         node.children.append(child)
         modelContext.insert(child)
 
-        navigationState.selectFromBranch(child)
+        if isPrimary {
+            // Cmd+Click from primary → open in secondary
+            navigationState.secondaryNode = child
+        } else {
+            // Cmd+Click from secondary → move secondary to primary, open new in secondary
+            navigationState.primaryNode = navigationState.secondaryNode
+            navigationState.secondaryNode = child
+        }
     }
 }
 
@@ -471,7 +498,7 @@ struct EmptyStateView: View {
                 .foregroundStyle(.tertiary)
                 .multilineTextAlignment(.center)
 
-            Text("Press ⌘K to search")
+            Text("Press ⌘⇧J to search")
                 .font(.caption)
                 .foregroundStyle(.quaternary)
                 .padding(.top, 8)

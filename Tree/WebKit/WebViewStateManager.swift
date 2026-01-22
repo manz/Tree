@@ -81,8 +81,7 @@ final class WebViewStateManager {
             return true
         } catch {
             print("[WebViewStateManager] Failed to restore state for \(nodeId): \(error)")
-            // Delete corrupted state file
-            try? FileManager.default.removeItem(at: fileURL)
+            // Don't delete - might be a temporary issue, user data is precious
             return false
         }
     }

@@ -75,6 +75,8 @@ struct SidebarView: View {
     private func deleteRootNodes(at offsets: IndexSet) {
         for index in offsets {
             let node = sortedNodes[index]
+            // Clean up WebView state before deleting
+            deleteNodeStatesRecursively(node)
             modelContext.delete(node)
         }
     }
@@ -193,9 +195,11 @@ struct TreeNodeRow: View {
             // Don't drop parent onto its own child (would create cycle)
             if isDescendant(of: droppedId) { return }
 
-            DispatchQueue.main.async {
+            // Capture node reference before async to avoid threading issues
+            let targetNode = node
+            DispatchQueue.main.async { [findNodeById, onReparent] in
                 if let draggedNode = findNodeById(droppedId) {
-                    onReparent(draggedNode, node)
+                    onReparent(draggedNode, targetNode)
                 }
             }
         }

@@ -54,15 +54,6 @@ struct WebKitView: NSViewRepresentable {
         handler.onCredentialsCaptured = onCredentialsCaptured
         handler.onLoginFormDetected = onLoginFormDetected
 
-        // Monitor for Cmd+Opt+I to open inspector
-        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            if event.modifierFlags.contains([.command, .option]) && event.charactersIgnoringModifiers == "i" {
-                context.coordinator.openInspector()
-                return nil
-            }
-            return event
-        }
-
         // Wrap in container that monitors focus
         let container = WebViewContainer(webView: webView)
         container.onBecameActive = onBecameActive
@@ -136,33 +127,6 @@ struct WebKitView: NSViewRepresentable {
             self.onFaviconChange = onFaviconChange
             self.onNavigationStateChange = onNavigationStateChange
             super.init()
-        }
-
-        func openInspector() {
-            guard let webView = webViewRef else { return }
-
-            // Try multiple approaches to open inspector
-
-            // 1. Standard WebKit action through responder chain
-            let showInspector = NSSelectorFromString("showWebInspector:")
-            if webView.responds(to: showInspector) {
-                webView.perform(showInspector, with: nil)
-                return
-            }
-
-            // 2. Try _inspector.show()
-            let inspectorSelector = NSSelectorFromString("_inspector")
-            if webView.responds(to: inspectorSelector),
-               let inspector = webView.perform(inspectorSelector)?.takeUnretainedValue() {
-                let showSelector = NSSelectorFromString("show")
-                if inspector.responds(to: showSelector) {
-                    _ = inspector.perform(showSelector)
-                    return
-                }
-            }
-
-            // 3. Try via NSApp
-            NSApp.sendAction(NSSelectorFromString("showWebInspector:"), to: nil, from: webView)
         }
 
         func setupObservers(for webView: WKWebView) {
@@ -352,7 +316,7 @@ final class WebViewContainer: NSView {
     let webView: WKWebView
     var onBecameActive: (() -> Void)?
 
-    private var windowObservation: NSObjectProtocol?
+    private var mouseDownMonitor: Any?
 
     init(webView: WKWebView) {
         self.webView = webView
@@ -376,61 +340,37 @@ final class WebViewContainer: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
 
-        // Remove old observer
-        if let obs = windowObservation {
-            NotificationCenter.default.removeObserver(obs)
-            windowObservation = nil
+        // Remove old monitor
+        if let monitor = mouseDownMonitor {
+            NSEvent.removeMonitor(monitor)
+            mouseDownMonitor = nil
         }
 
-        // Add new observer for window's first responder changes
+        guard self.window != nil else { return }
+
+        // Monitor mouse down events to detect clicks in our view
+        mouseDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            self?.handleMouseDown(event)
+            return event
+        }
+    }
+
+    private func handleMouseDown(_ event: NSEvent) {
         guard let window = self.window else { return }
 
-        windowObservation = NotificationCenter.default.addObserver(
-            forName: NSWindow.didBecomeKeyNotification,
-            object: window,
-            queue: .main
-        ) { [weak self] _ in
-            self?.checkFirstResponder()
-        }
+        // Convert event location to our coordinate system
+        let locationInWindow = event.locationInWindow
+        let locationInSelf = convert(locationInWindow, from: nil)
 
-        // Also observe when first responder changes within the window
-        // We do this by checking on mouse down
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        super.mouseDown(with: event)
-        // When mouse down happens in our view hierarchy, we're becoming active
-        onBecameActive?()
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        // Let the WebView handle all events, but trigger our callback first
-        let result = super.hitTest(point)
-        if result != nil && result != self {
-            // Click is going to a subview (the webview or its children)
-            DispatchQueue.main.async { [weak self] in
-                self?.onBecameActive?()
-            }
-        }
-        return result
-    }
-
-    private func checkFirstResponder() {
-        guard let window = self.window else { return }
-        // Check if the first responder is within our webview hierarchy
-        var responder = window.firstResponder
-        while let current = responder {
-            if current === webView {
-                onBecameActive?()
-                return
-            }
-            responder = current.nextResponder
+        // Check if click is within our bounds
+        if bounds.contains(locationInSelf) {
+            onBecameActive?()
         }
     }
 
     deinit {
-        if let obs = windowObservation {
-            NotificationCenter.default.removeObserver(obs)
+        if let monitor = mouseDownMonitor {
+            NSEvent.removeMonitor(monitor)
         }
     }
 }

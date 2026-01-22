@@ -62,6 +62,25 @@ struct BrowserView: View {
             navigationState.saveAllWebViewStates()
             navigationState.closePrimary()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .deleteTab)) { _ in
+            deleteCurrentNode()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .goToParent)) { _ in
+            if let parent = navigationState.primaryNode?.parent {
+                navigationState.select(parent)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .goToChild)) { _ in
+            if let firstChild = navigationState.primaryNode?.children.first {
+                navigationState.select(firstChild)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .goToPreviousSibling)) { _ in
+            navigateToSibling(direction: -1)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .goToNextSibling)) { _ in
+            navigateToSibling(direction: 1)
+        }
         .focusedSceneValue(\.navigationState, navigationState)
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .background || newPhase == .inactive {
@@ -122,6 +141,45 @@ struct BrowserView: View {
         )
         modelContext.insert(node)
         navigationState.select(node)
+    }
+
+    private func deleteCurrentNode() {
+        guard let node = navigationState.primaryNode else { return }
+
+        // Clean up WebView state recursively
+        deleteNodeStatesRecursively(node)
+
+        // Close the panel
+        navigationState.closePrimary()
+
+        // Delete from model
+        modelContext.delete(node)
+    }
+
+    private func deleteNodeStatesRecursively(_ node: TreeNode) {
+        navigationState.removeWebViewAndState(for: node.nodeId)
+        for child in node.children {
+            deleteNodeStatesRecursively(child)
+        }
+    }
+
+    private func navigateToSibling(direction: Int) {
+        guard let node = navigationState.primaryNode else { return }
+
+        let siblings: [TreeNode]
+        if let parent = node.parent {
+            siblings = parent.children
+        } else {
+            // Root level - get all root nodes
+            siblings = allNodes.filter { $0.parent == nil }
+        }
+
+        guard let currentIndex = siblings.firstIndex(where: { $0.nodeId == node.nodeId }) else { return }
+
+        let newIndex = currentIndex + direction
+        if newIndex >= 0 && newIndex < siblings.count {
+            navigationState.select(siblings[newIndex])
+        }
     }
 }
 

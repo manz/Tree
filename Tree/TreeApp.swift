@@ -15,30 +15,36 @@ struct TreeApp: App {
     init() {
         // Enable WebKit Developer Extras (right-click Inspect Element)
         UserDefaults.standard.set(true, forKey: "WebKitDeveloperExtras")
+
+        // Disable macOS automatic window tabbing (we have our own tab system)
+        NSWindow.allowsAutomaticWindowTabbing = false
     }
 
     var sharedModelContainer: ModelContainer = {
         let schema = Schema([
             TreeNode.self,
         ])
-        let modelConfiguration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
+
+        // Use explicit store location for better control
+        let storeURL = URL.applicationSupportDirectory.appending(path: "Tree.store")
+        let modelConfiguration = ModelConfiguration(schema: schema, url: storeURL)
 
         do {
-            // SwiftData automatically handles lightweight migrations (adding fields with defaults)
             return try ModelContainer(for: schema, configurations: [modelConfiguration])
         } catch {
-            // Migration failed - this likely means the store was corrupted by a failed staged migration
-            // User needs to manually delete: ~/Library/Application Support/default.store
-            let storeURL = URL.applicationSupportDirectory.appending(path: "default.store")
-            fatalError("""
-                Could not create ModelContainer: \(error)
+            // Log error but DON'T delete data - user might be able to recover
+            print("[TreeApp] ⚠️ Database error: \(error)")
+            print("[TreeApp] Store location: \(storeURL.path)")
+            print("[TreeApp] Starting with in-memory database to prevent data loss.")
+            print("[TreeApp] Your data is still at the path above - you may be able to recover it.")
 
-                The database may be corrupted from a failed migration.
-                To fix, delete the store file at:
-                \(storeURL.path)
-
-                Then restart the app.
-                """)
+            // Fall back to in-memory so app still works
+            let memoryConfig = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+            do {
+                return try ModelContainer(for: schema, configurations: [memoryConfig])
+            } catch {
+                fatalError("Could not create even in-memory ModelContainer: \(error)")
+            }
         }
     }()
 
@@ -73,6 +79,11 @@ struct TreeApp: App {
                     NotificationCenter.default.post(name: .closeTab, object: nil)
                 }
                 .keyboardShortcut("w", modifiers: .command)
+
+                Button("Delete Tab") {
+                    NotificationCenter.default.post(name: .deleteTab, object: nil)
+                }
+                .keyboardShortcut("w", modifiers: [.command, .shift])
             }
 
             CommandGroup(after: .sidebar) {
@@ -86,15 +97,38 @@ struct TreeApp: App {
                 Button("Open Location...") {
                     NotificationCenter.default.post(name: .showSearch, object: nil)
                 }
-                .keyboardShortcut("k", modifiers: [.command, .shift])
+                .keyboardShortcut("j", modifiers: [.command, .shift])
             }
 
-            CommandMenu("Develop") {
-                Button("Open Web Inspector") {
-                    NotificationCenter.default.post(name: .openWebInspector, object: nil)
+            CommandGroup(after: .toolbar) {
+                Button("Reload Page") {
+                    NotificationCenter.default.post(name: .reloadPage, object: nil)
                 }
-                .keyboardShortcut("i", modifiers: [.command, .option])
+                .keyboardShortcut("r", modifiers: .command)
+
+                Divider()
+
+                Button("Go to Parent") {
+                    NotificationCenter.default.post(name: .goToParent, object: nil)
+                }
+                .keyboardShortcut(.upArrow, modifiers: [.command, .shift])
+
+                Button("Go to First Child") {
+                    NotificationCenter.default.post(name: .goToChild, object: nil)
+                }
+                .keyboardShortcut(.downArrow, modifiers: [.command, .shift])
+
+                Button("Go to Previous Sibling") {
+                    NotificationCenter.default.post(name: .goToPreviousSibling, object: nil)
+                }
+                .keyboardShortcut(.leftArrow, modifiers: [.command, .shift])
+
+                Button("Go to Next Sibling") {
+                    NotificationCenter.default.post(name: .goToNextSibling, object: nil)
+                }
+                .keyboardShortcut(.rightArrow, modifiers: [.command, .shift])
             }
+
         }
 
         // Password Manager window
@@ -124,7 +158,12 @@ extension Notification.Name {
     static let newTab = Notification.Name("newTab")
     static let newWindow = Notification.Name("newWindow")
     static let closeTab = Notification.Name("closeTab")
+    static let deleteTab = Notification.Name("deleteTab")
+    static let reloadPage = Notification.Name("reloadPage")
     static let showSearch = Notification.Name("showSearch")
-    static let openWebInspector = Notification.Name("openWebInspector")
     static let toggleSidebar = Notification.Name("toggleSidebar")
+    static let goToParent = Notification.Name("goToParent")
+    static let goToChild = Notification.Name("goToChild")
+    static let goToPreviousSibling = Notification.Name("goToPreviousSibling")
+    static let goToNextSibling = Notification.Name("goToNextSibling")
 }

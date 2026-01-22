@@ -47,7 +47,7 @@ struct SearchOverlay: View {
                     .buttonStyle(.plain)
                 }
 
-                Text("⌘K")
+                Text("⌘⇧J")
                     .font(.system(size: 11, weight: .medium, design: .rounded))
                     .foregroundStyle(.tertiary)
                     .padding(.horizontal, 6)
