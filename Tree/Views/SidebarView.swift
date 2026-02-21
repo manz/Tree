@@ -16,40 +16,48 @@ struct SidebarView: View {
 
     @Bindable var navigationState: NavigationState
 
-    /// Sorted nodes: pinned first, then by lastUsedAt (most recent first)
-    private var sortedNodes: [TreeNode] {
-        sessionRoots.sorted { a, b in
+    /// Displayed nodes based on focus mode: shows children of contextual root, or session roots if unfocused
+    private var displayedNodes: [TreeNode] {
+        let nodes = navigationState.contextualRoot?.children ?? sessionRoots
+        return nodes.sorted { a, b in
             // Pinned items always come first
             if a.isPinned != b.isPinned {
                 return a.isPinned
             }
-            // Then sort by lastUsedAt (most recent first)
-            return a.lastUsedAt > b.lastUsedAt
+            // Then sort by sortOrder (manual ordering)
+            return a.sortOrder < b.sortOrder
         }
     }
 
     var body: some View {
-        List(selection: Binding(
-            get: { navigationState.primaryNode?.nodeId },
-            set: { id in
-                if let id, let node = findNode(by: id) {
-                    navigationState.select(node)
+        VStack(spacing: 0) {
+            breadcrumbsView
+
+            List(selection: Binding(
+                get: { navigationState.primaryNode?.nodeId },
+                set: { id in
+                    if let id, let node = findNode(by: id) {
+                        navigationState.select(node)
+                    }
                 }
+            )) {
+                ForEach(displayedNodes, id: \.nodeId) { rootNode in
+                    TreeNodeRow(
+                        node: rootNode,
+                        findNodeById: findNode,
+                        navigationState: navigationState,
+                        onPrune: { pruneNode($0) },
+                        onReparent: { child, newParent in reparentNode(child, to: newParent) },
+                        onFocus: { focusNode($0) }
+                    )
+                }
+                .onDelete(perform: pruneDisplayedNodes)
+                .onMove(perform: moveNodes)
             }
-        )) {
-            ForEach(sortedNodes, id: \.nodeId) { rootNode in
-                TreeNodeRow(
-                    node: rootNode,
-                    findNodeById: findNode,
-                    navigationState: navigationState,
-                    onDelete: { deleteNode($0) },
-                    onReparent: { child, newParent in reparentNode(child, to: newParent) }
-                )
-            }
-            .onDelete(perform: deleteRootNodes)
+            .listStyle(.sidebar)
+            .id(navigationState.contextualRoot?.nodeId)
         }
-        .listStyle(.sidebar)
-        .frame(minWidth: 220)
+        .frame(minWidth: DesignTokens.Dimensions.sidebarMinWidth)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button(action: createNewSession) {
@@ -61,35 +69,105 @@ struct SidebarView: View {
         .contextMenu {
             Button("New Session", action: createNewSession)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .focusHere)) { _ in
+            if let node = navigationState.primaryNode, !node.children.isEmpty {
+                navigationState.focusOn(node)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .unfocus)) { _ in
+            navigationState.clearFocus()
+        }
+    }
+
+    @ViewBuilder
+    private var breadcrumbsView: some View {
+        let crumbs = navigationState.focusBreadcrumbs()
+        if !crumbs.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    Button(action: { navigationState.clearFocus() }) {
+                        Image(systemName: "house.fill")
+                            .font(.system(size: 11))
+                    }
+                    .buttonStyle(.plain)
+
+                    ForEach(Array(crumbs.enumerated()), id: \.element.nodeId) { index, node in
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.tertiary)
+
+                            Button(node.title) {
+                                if index < crumbs.count - 1 {
+                                    navigationState.focusOn(node)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 11))
+                            .lineLimit(1)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+            .background(Color.secondary.opacity(0.1))
+        }
     }
 
     private func createNewSession() {
         let node = TreeNode(
-            url: URL(string: "https://www.apple.com")!,
+            url: AppConstants.defaultURL,
             title: "New Tab"
         )
+
+        if let parent = navigationState.contextualRoot {
+            node.sortOrder = parent.children.count
+            parent.addChild(node)
+        }
+
         modelContext.insert(node)
         navigationState.select(node)
     }
 
-    private func deleteRootNodes(at offsets: IndexSet) {
+    private func pruneDisplayedNodes(at offsets: IndexSet) {
         for index in offsets {
-            let node = sortedNodes[index]
-            // Clean up WebView state before deleting
-            deleteNodeStatesRecursively(node)
+            let node = displayedNodes[index]
+            // Clean up WebView state before pruning
+            pruneNodeStatesRecursively(node)
+            // Clear focus if we're deleting the contextual root
+            if navigationState.contextualRoot?.nodeId == node.nodeId {
+                navigationState.clearFocus()
+            }
             modelContext.delete(node)
         }
     }
 
-    private func deleteNode(_ node: TreeNode) {
+    private func moveNodes(from source: IndexSet, to destination: Int) {
+        var nodes = displayedNodes
+        nodes.move(fromOffsets: source, toOffset: destination)
+        for (index, node) in nodes.enumerated() {
+            node.sortOrder = index
+        }
+    }
+
+    private func focusNode(_ node: TreeNode) {
+        navigationState.focusOn(node)
+    }
+
+    private func pruneNode(_ node: TreeNode) {
         if navigationState.primaryNode?.nodeId == node.nodeId {
             navigationState.closePrimary()
         }
         if navigationState.secondaryNode?.nodeId == node.nodeId {
             navigationState.closeSecondary()
         }
+        // Clear focus if we're deleting the contextual root
+        if navigationState.contextualRoot?.nodeId == node.nodeId {
+            navigationState.clearFocus()
+        }
         // Clean up WebView state for this node and all children
-        deleteNodeStatesRecursively(node)
+        pruneNodeStatesRecursively(node)
         modelContext.delete(node)
     }
 
@@ -106,10 +184,10 @@ struct SidebarView: View {
         }
     }
 
-    private func deleteNodeStatesRecursively(_ node: TreeNode) {
+    private func pruneNodeStatesRecursively(_ node: TreeNode) {
         navigationState.removeWebViewAndState(for: node.nodeId)
         for child in node.children {
-            deleteNodeStatesRecursively(child)
+            pruneNodeStatesRecursively(child)
         }
     }
 
@@ -136,8 +214,9 @@ struct TreeNodeRow: View {
     let node: TreeNode
     let findNodeById: (UUID) -> TreeNode?
     @Bindable var navigationState: NavigationState
-    let onDelete: (TreeNode) -> Void
+    let onPrune: (TreeNode) -> Void
     let onReparent: (TreeNode, TreeNode?) -> Void  // child, newParent (nil = root)
+    let onFocus: (TreeNode) -> Void
 
     @State private var isExpanded: Bool = true
     @State private var isTargeted: Bool = false
@@ -155,13 +234,14 @@ struct TreeNodeRow: View {
         } else {
             // Has children - show expandable disclosure group
             DisclosureGroup(isExpanded: $isExpanded) {
-                ForEach(node.children, id: \.nodeId) { child in
+                ForEach(node.children.sorted { $0.sortOrder < $1.sortOrder }, id: \.nodeId) { child in
                     TreeNodeRow(
                         node: child,
                         findNodeById: findNodeById,
                         navigationState: navigationState,
-                        onDelete: onDelete,
-                        onReparent: onReparent
+                        onPrune: onPrune,
+                        onReparent: onReparent,
+                        onFocus: onFocus
                     )
                 }
             } label: {
@@ -234,14 +314,26 @@ struct TreeNodeRow: View {
 
                 Divider()
 
+                if !node.children.isEmpty {
+                    Button("Focus Here") {
+                        onFocus(node)
+                    }
+                }
+
                 Button(node.isPinned ? "Unpin" : "Pin") {
                     node.isPinned.toggle()
                 }
 
+                if node.parent != nil {
+                    Button("Move to Root") {
+                        onReparent(node, nil)
+                    }
+                }
+
                 Divider()
 
-                Button("Delete", role: .destructive) {
-                    onDelete(node)
+                Button("Prune", role: .destructive) {
+                    onPrune(node)
                 }
             }
     }

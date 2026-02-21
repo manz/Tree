@@ -80,8 +80,8 @@ struct TreeApp: App {
                 }
                 .keyboardShortcut("w", modifiers: .command)
 
-                Button("Delete Tab") {
-                    NotificationCenter.default.post(name: .deleteTab, object: nil)
+                Button("Prune Tab") {
+                    NotificationCenter.default.post(name: .pruneTab, object: nil)
                 }
                 .keyboardShortcut("w", modifiers: [.command, .shift])
             }
@@ -97,7 +97,7 @@ struct TreeApp: App {
                 Button("Open Location...") {
                     NotificationCenter.default.post(name: .showSearch, object: nil)
                 }
-                .keyboardShortcut("j", modifiers: [.command, .shift])
+                .keyboardShortcut("p", modifiers: [.command, .shift])
             }
 
             CommandGroup(after: .toolbar) {
@@ -127,6 +127,18 @@ struct TreeApp: App {
                     NotificationCenter.default.post(name: .goToNextSibling, object: nil)
                 }
                 .keyboardShortcut(.rightArrow, modifiers: [.command, .shift])
+
+                Divider()
+
+                Button("Focus on Selection") {
+                    NotificationCenter.default.post(name: .focusHere, object: nil)
+                }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+
+                Button("Exit Focus Mode") {
+                    NotificationCenter.default.post(name: .unfocus, object: nil)
+                }
+                .keyboardShortcut(.escape, modifiers: .command)
             }
 
         }
@@ -158,7 +170,7 @@ extension Notification.Name {
     static let newTab = Notification.Name("newTab")
     static let newWindow = Notification.Name("newWindow")
     static let closeTab = Notification.Name("closeTab")
-    static let deleteTab = Notification.Name("deleteTab")
+    static let pruneTab = Notification.Name("pruneTab")
     static let reloadPage = Notification.Name("reloadPage")
     static let showSearch = Notification.Name("showSearch")
     static let toggleSidebar = Notification.Name("toggleSidebar")
@@ -166,4 +178,6 @@ extension Notification.Name {
     static let goToChild = Notification.Name("goToChild")
     static let goToPreviousSibling = Notification.Name("goToPreviousSibling")
     static let goToNextSibling = Notification.Name("goToNextSibling")
+    static let focusHere = Notification.Name("focusHere")
+    static let unfocus = Notification.Name("unfocus")
 }

@@ -20,7 +20,11 @@ struct BrowserView: View {
         ZStack {
             NavigationSplitView(columnVisibility: $columnVisibility) {
                 SidebarView(navigationState: navigationState)
-                    .navigationSplitViewColumnWidth(min: 220, ideal: 280, max: 400)
+                    .navigationSplitViewColumnWidth(
+                        min: DesignTokens.Dimensions.sidebarMinWidth,
+                        ideal: DesignTokens.Dimensions.sidebarIdealWidth,
+                        max: DesignTokens.Dimensions.sidebarMaxWidth
+                    )
             } detail: {
                 WebContentPanel(navigationState: navigationState)
             }
@@ -62,8 +66,8 @@ struct BrowserView: View {
             navigationState.saveAllWebViewStates()
             navigationState.closePrimary()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .deleteTab)) { _ in
-            deleteCurrentNode()
+        .onReceive(NotificationCenter.default.publisher(for: .pruneTab)) { _ in
+            pruneCurrentNode()
         }
         .onReceive(NotificationCenter.default.publisher(for: .goToParent)) { _ in
             if let parent = navigationState.primaryNode?.parent {
@@ -99,7 +103,7 @@ struct BrowserView: View {
             WebExtensionManager.shared.createTabHandler = { [weak navigationState] url, shouldActivate in
                 guard let navigationState else { return nil }
                 let node = TreeNode(
-                    url: url ?? URL(string: "https://www.apple.com")!,
+                    url: url ?? AppConstants.defaultURL,
                     title: url?.host ?? "New Tab"
                 )
                 modelContext.insert(node)
@@ -112,6 +116,9 @@ struct BrowserView: View {
 
                 return (node.nodeId, webView)
             }
+
+            // Set up extension callbacks
+            setupExtensionCallbacks()
 
             // Also save on app termination
             NotificationCenter.default.addObserver(
@@ -136,30 +143,36 @@ struct BrowserView: View {
 
     private func createNewTab() {
         let node = TreeNode(
-            url: URL(string: "https://www.apple.com")!,
+            url: AppConstants.defaultURL,
             title: "New Tab"
         )
+
+        if let parent = navigationState.contextualRoot {
+            node.sortOrder = parent.children.count
+            parent.addChild(node)
+        }
+
         modelContext.insert(node)
         navigationState.select(node)
     }
 
-    private func deleteCurrentNode() {
+    private func pruneCurrentNode() {
         guard let node = navigationState.primaryNode else { return }
 
         // Clean up WebView state recursively
-        deleteNodeStatesRecursively(node)
+        pruneNodeStatesRecursively(node)
 
         // Close the panel
         navigationState.closePrimary()
 
-        // Delete from model
+        // Prune from model
         modelContext.delete(node)
     }
 
-    private func deleteNodeStatesRecursively(_ node: TreeNode) {
+    private func pruneNodeStatesRecursively(_ node: TreeNode) {
         navigationState.removeWebViewAndState(for: node.nodeId)
         for child in node.children {
-            deleteNodeStatesRecursively(child)
+            pruneNodeStatesRecursively(child)
         }
     }
 
@@ -179,6 +192,24 @@ struct BrowserView: View {
         let newIndex = currentIndex + direction
         if newIndex >= 0 && newIndex < siblings.count {
             navigationState.select(siblings[newIndex])
+        }
+    }
+
+    private func setupExtensionCallbacks() {
+        // Capture local copies to avoid type-checking issues with @Query
+        let nodes = allNodes
+        let navState = navigationState
+
+        // Set up isPinned callback for extensions
+        WebExtensionManager.shared.isPinnedCallback = { nodeId in
+            nodes.first { $0.nodeId == nodeId }?.isPinned ?? false
+        }
+
+        // Set up activate callback for extensions
+        WebExtensionManager.shared.activateTabCallback = { nodeId in
+            if let node = nodes.first(where: { $0.nodeId == nodeId }) {
+                navState.select(node)
+            }
         }
     }
 }

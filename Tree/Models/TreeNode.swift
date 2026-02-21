@@ -20,6 +20,7 @@ final class TreeNode {
     var lastUsedAt: Date = Date()
     var weight: Int
     var isPinned: Bool
+    var sortOrder: Int = 0
 
     @Relationship(inverse: \TreeNode.children)
     var parent: TreeNode?
@@ -33,7 +34,8 @@ final class TreeNode {
         faviconData: Data? = nil,
         timestamp: Date = Date(),
         weight: Int = 1,
-        isPinned: Bool = false
+        isPinned: Bool = false,
+        sortOrder: Int = 0
     ) {
         self.nodeId = UUID()
         self.url = url
@@ -43,6 +45,7 @@ final class TreeNode {
         self.lastUsedAt = timestamp
         self.weight = weight
         self.isPinned = isPinned
+        self.sortOrder = sortOrder
         self.parent = nil
         self.children = []
     }

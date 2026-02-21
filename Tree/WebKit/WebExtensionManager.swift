@@ -32,6 +32,12 @@ final class WebExtensionManager: NSObject, WKWebExtensionControllerDelegate {
     /// Callback to create a new tab - must be set by the app
     var createTabHandler: CreateTabHandler?
 
+    /// Callback to check if a node is pinned
+    var isPinnedCallback: IsPinnedCallback?
+
+    /// Callback to activate a tab by nodeId
+    var activateTabCallback: ActivateTabCallback?
+
     private override init() {
         super.init()
     }
@@ -104,7 +110,13 @@ final class WebExtensionManager: NSObject, WKWebExtensionControllerDelegate {
 
     /// Register a new tab with the extension system
     func registerTab(nodeId: UUID, webView: WKWebView) {
-        let tab = BrowserTab(nodeId: nodeId, webView: webView, window: browserWindow)
+        let tab = BrowserTab(
+            nodeId: nodeId,
+            webView: webView,
+            window: browserWindow,
+            isPinnedCallback: isPinnedCallback,
+            activateCallback: activateTabCallback
+        )
         browserWindow.addTab(tab)
         controller.didOpenTab(tab)
         print("[WebExtensionManager] Registered tab: \(nodeId)")
@@ -197,7 +209,13 @@ final class WebExtensionManager: NSObject, WKWebExtensionControllerDelegate {
 
             if let (nodeId, webView) = handler(url, shouldActivate) {
                 // Create and register the tab
-                let tab = BrowserTab(nodeId: nodeId, webView: webView, window: browserWindow)
+                let tab = BrowserTab(
+                    nodeId: nodeId,
+                    webView: webView,
+                    window: browserWindow,
+                    isPinnedCallback: self.isPinnedCallback,
+                    activateCallback: self.activateTabCallback
+                )
                 browserWindow.addTab(tab)
                 self.controller.didOpenTab(tab)
 

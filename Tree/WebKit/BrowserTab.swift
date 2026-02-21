@@ -8,16 +8,36 @@
 import Foundation
 import WebKit
 
+/// Callback type for checking if a tab is pinned
+typealias IsPinnedCallback = @MainActor (UUID) -> Bool
+
+/// Callback type for activating a tab
+typealias ActivateTabCallback = @MainActor (UUID) -> Void
+
 @MainActor
 final class BrowserTab: NSObject, WKWebExtensionTab {
     let nodeId: UUID
     private weak var webView: WKWebView?
     private weak var parentWindow: BrowserWindow?
 
-    init(nodeId: UUID, webView: WKWebView, window: BrowserWindow?) {
+    /// Callback to check if this tab's node is pinned
+    var isPinnedCallback: IsPinnedCallback?
+
+    /// Callback to activate this tab
+    var activateCallback: ActivateTabCallback?
+
+    init(
+        nodeId: UUID,
+        webView: WKWebView,
+        window: BrowserWindow?,
+        isPinnedCallback: IsPinnedCallback? = nil,
+        activateCallback: ActivateTabCallback? = nil
+    ) {
         self.nodeId = nodeId
         self.webView = webView
         self.parentWindow = window
+        self.isPinnedCallback = isPinnedCallback
+        self.activateCallback = activateCallback
         super.init()
     }
 
@@ -46,7 +66,7 @@ final class BrowserTab: NSObject, WKWebExtensionTab {
     // MARK: - Tab State
 
     func isPinned(for context: WKWebExtensionContext) -> Bool {
-        false // We don't support pinned tabs yet
+        isPinnedCallback?(nodeId) ?? false
     }
 
     func isMuted(for context: WKWebExtensionContext) -> Bool {
@@ -86,8 +106,7 @@ final class BrowserTab: NSObject, WKWebExtensionTab {
     // MARK: - Tab Management
 
     func activate(for context: WKWebExtensionContext) async throws {
-        // Tab activation is handled by NavigationState
-        // We'd need to post a notification or callback to make this work
+        activateCallback?(nodeId)
     }
 
     func isSelected(for context: WKWebExtensionContext) -> Bool {

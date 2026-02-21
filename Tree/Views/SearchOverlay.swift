@@ -14,13 +14,18 @@ struct SearchOverlay: View {
     @Bindable var navigationState: NavigationState
 
     @State private var selectedIndex: Int = 0
+    @State private var filteredResults: [TreeNode] = []
     @FocusState private var isSearchFieldFocused: Bool
 
-    private var filteredNodes: [TreeNode] {
+    private func updateFilteredResults() {
         let query = navigationState.searchQuery
-        return allNodes
-            .filter { $0.matches(query: query) }
-            .sorted { $0.searchRank > $1.searchRank }
+        if query.isEmpty {
+            filteredResults = allNodes.sorted { $0.searchRank > $1.searchRank }
+        } else {
+            filteredResults = allNodes
+                .filter { $0.matches(query: query) }
+                .sorted { $0.searchRank > $1.searchRank }
+        }
     }
 
     var body: some View {
@@ -47,7 +52,7 @@ struct SearchOverlay: View {
                     .buttonStyle(.plain)
                 }
 
-                Text("⌘⇧J")
+                Text("⌘⇧P")
                     .font(.system(size: 11, weight: .medium, design: .rounded))
                     .foregroundStyle(.tertiary)
                     .padding(.horizontal, 6)
@@ -62,7 +67,7 @@ struct SearchOverlay: View {
                 .opacity(0.5)
 
             // Results
-            if filteredNodes.isEmpty && !navigationState.searchQuery.isEmpty {
+            if filteredResults.isEmpty && !navigationState.searchQuery.isEmpty {
                 VStack(spacing: 16) {
                     Image(systemName: "plus.circle")
                         .font(.system(size: 32, weight: .light))
@@ -96,7 +101,7 @@ struct SearchOverlay: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 40)
-            } else if filteredNodes.isEmpty {
+            } else if filteredResults.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 32, weight: .light))
@@ -112,7 +117,7 @@ struct SearchOverlay: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(spacing: 2) {
-                            ForEach(Array(filteredNodes.enumerated()), id: \.element.nodeId) { index, node in
+                            ForEach(Array(filteredResults.enumerated()), id: \.offset) { index, node in
                                 SearchResultRow(
                                     node: node,
                                     isSelected: index == selectedIndex
@@ -127,7 +132,7 @@ struct SearchOverlay: View {
                         .padding(.vertical, 8)
                         .padding(.horizontal, 8)
                     }
-                    .frame(maxHeight: 400)
+                    .frame(maxHeight: DesignTokens.Dimensions.searchOverlayMaxHeight)
                     .onChange(of: selectedIndex) { _, newValue in
                         withAnimation(.easeOut(duration: 0.15)) {
                             proxy.scrollTo(newValue, anchor: .center)
@@ -137,7 +142,7 @@ struct SearchOverlay: View {
             }
 
             // Footer with keyboard hints
-            if !filteredNodes.isEmpty {
+            if !filteredResults.isEmpty {
                 Divider()
                     .opacity(0.5)
 
@@ -166,7 +171,7 @@ struct SearchOverlay: View {
 
                     Spacer()
 
-                    Text("\(filteredNodes.count) results")
+                    Text("\(filteredResults.count) results")
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                 }
@@ -174,16 +179,22 @@ struct SearchOverlay: View {
                 .padding(.vertical, 10)
             }
         }
-        .frame(width: 600)
+        .frame(width: DesignTokens.Dimensions.searchOverlayWidth)
         .background(.ultraThickMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .shadow(color: .black.opacity(0.25), radius: 30, y: 10)
         .onAppear {
             isSearchFieldFocused = true
             selectedIndex = 0
+            updateFilteredResults()
         }
         .onChange(of: navigationState.searchQuery) { _, _ in
             selectedIndex = 0
+            updateFilteredResults()
+        }
+        .onChange(of: allNodes) { _, _ in
+            // Re-filter when underlying data changes
+            updateFilteredResults()
         }
         .onKeyPress(.upArrow) {
             if selectedIndex > 0 {
@@ -192,7 +203,7 @@ struct SearchOverlay: View {
             return .handled
         }
         .onKeyPress(.downArrow) {
-            if selectedIndex < filteredNodes.count - 1 {
+            if selectedIndex < filteredResults.count - 1 {
                 selectedIndex += 1
             }
             return .handled
@@ -204,11 +215,11 @@ struct SearchOverlay: View {
     }
 
     private func selectCurrentItem() {
-        if filteredNodes.isEmpty {
+        if filteredResults.isEmpty {
             // No results - create new session from query
             openNewSession()
-        } else if selectedIndex < filteredNodes.count {
-            let node = filteredNodes[selectedIndex]
+        } else if selectedIndex < filteredResults.count {
+            let node = filteredResults[selectedIndex]
             navigationState.select(node)
             navigationState.hideSearch()
         }
@@ -220,6 +231,12 @@ struct SearchOverlay: View {
 
         let url = urlForQuery(query)
         let node = TreeNode(url: url, title: looksLikeURL(query) ? url.host ?? "New Tab" : "Search: \(query)")
+
+        if let parent = navigationState.contextualRoot {
+            node.sortOrder = parent.children.count
+            parent.addChild(node)
+        }
+
         modelContext.insert(node)
         navigationState.select(node)
         navigationState.hideSearch()
@@ -252,8 +269,7 @@ struct SearchOverlay: View {
         }
 
         // Treat as search query
-        let encoded = urlString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? urlString
-        return URL(string: "https://www.google.com/search?q=\(encoded)")!
+        return AppConstants.searchURL(for: urlString)
     }
 }
 

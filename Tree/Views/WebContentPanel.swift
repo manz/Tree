@@ -20,6 +20,7 @@ struct WebContentPanel: View {
     @State private var canGoForward: Bool = false
     @State private var showBlockerPopover: Bool = false
     @State private var savedCredentials: [CredentialManager.Credential] = []
+    @State private var primaryWidth: CGFloat?  // nil = use 50% of available space
     @FocusState private var isURLFieldFocused: Bool
 
     private var activeNode: TreeNode? {
@@ -32,56 +33,64 @@ struct WebContentPanel: View {
     }
 
     var body: some View {
-        HStack(spacing: 1) {
-            if let primaryNode = navigationState.primaryNode {
-                WebPanel(
-                    node: primaryNode,
-                    navigationState: navigationState,
-                    isPrimary: true,
-                    isActive: activePanelIsPrimary,
-                    onActivate: { activePanelIsPrimary = true },
-                    onURLChange: { url in
-                        if activePanelIsPrimary {
-                            urlText = url.absoluteString
+        GeometryReader { geometry in
+            HStack(spacing: 0) {
+                if let primaryNode = navigationState.primaryNode {
+                    WebPanel(
+                        node: primaryNode,
+                        navigationState: navigationState,
+                        isPrimary: true,
+                        isActive: activePanelIsPrimary,
+                        onActivate: { activePanelIsPrimary = true },
+                        onURLChange: { url in
+                            if activePanelIsPrimary {
+                                urlText = url.absoluteString
+                            }
+                        },
+                        onNavigationChange: { back, forward in
+                            if activePanelIsPrimary {
+                                canGoBack = back
+                                canGoForward = forward
+                            }
                         }
-                    },
-                    onNavigationChange: { back, forward in
-                        if activePanelIsPrimary {
-                            canGoBack = back
-                            canGoForward = forward
-                        }
-                    }
-                )
-                .id("primary-\(primaryNode.nodeId)")
-                .frame(minWidth: 400)
-            } else {
-                EmptyStateView()
-                    .frame(minWidth: 400)
-            }
+                    )
+                    .id("primary-\(primaryNode.nodeId)")
+                    .frame(
+                        width: navigationState.secondaryNode != nil
+                            ? (primaryWidth ?? geometry.size.width * 0.5)
+                            : nil
+                    )
+                } else {
+                    EmptyStateView()
+                }
 
-            if let secondaryNode = navigationState.secondaryNode {
-                Divider()
+                if let secondaryNode = navigationState.secondaryNode {
+                    // Draggable divider
+                    ResizableDivider(
+                        primaryWidth: $primaryWidth,
+                        totalWidth: geometry.size.width
+                    )
 
-                WebPanel(
-                    node: secondaryNode,
-                    navigationState: navigationState,
-                    isPrimary: false,
-                    isActive: !activePanelIsPrimary,
-                    onActivate: { activePanelIsPrimary = false },
-                    onURLChange: { url in
-                        if !activePanelIsPrimary {
-                            urlText = url.absoluteString
+                    WebPanel(
+                        node: secondaryNode,
+                        navigationState: navigationState,
+                        isPrimary: false,
+                        isActive: !activePanelIsPrimary,
+                        onActivate: { activePanelIsPrimary = false },
+                        onURLChange: { url in
+                            if !activePanelIsPrimary {
+                                urlText = url.absoluteString
+                            }
+                        },
+                        onNavigationChange: { back, forward in
+                            if !activePanelIsPrimary {
+                                canGoBack = back
+                                canGoForward = forward
+                            }
                         }
-                    },
-                    onNavigationChange: { back, forward in
-                        if !activePanelIsPrimary {
-                            canGoBack = back
-                            canGoForward = forward
-                        }
-                    }
-                )
-                .id("secondary-\(secondaryNode.nodeId)")
-                .frame(minWidth: 300)
+                    )
+                    .id("secondary-\(secondaryNode.nodeId)")
+                }
             }
         }
         .onChange(of: activePanelIsPrimary) { _, _ in
@@ -158,7 +167,7 @@ struct WebContentPanel: View {
                             .focused($isURLFieldFocused)
                             .onSubmit(navigateToURL)
                     }
-                    .frame(width: 400)
+                    .frame(width: DesignTokens.Dimensions.urlFieldWidth)
                 }
 
                 // Trailing items
@@ -261,7 +270,7 @@ struct WebContentPanel: View {
         guard let wv = activeWebView else { return }
 
         let script = """
-        (function() {
+        (function(username, password) {
             var inputs = document.querySelectorAll('input');
             for (var i = 0; i < inputs.length; i++) {
                 var input = inputs[i];
@@ -270,20 +279,88 @@ struct WebContentPanel: View {
                 var id = (input.id || '').toLowerCase();
 
                 if (type === 'email' || type === 'text' || name.includes('user') || name.includes('email') || name.includes('login') || id.includes('user') || id.includes('email') || id.includes('login')) {
-                    input.value = '\(credential.username.replacingOccurrences(of: "'", with: "\\'"))';
+                    input.value = username;
                     input.dispatchEvent(new Event('input', { bubbles: true }));
                 }
                 if (type === 'password') {
-                    input.value = '\(credential.password.replacingOccurrences(of: "'", with: "\\'"))';
+                    input.value = password;
                     input.dispatchEvent(new Event('input', { bubbles: true }));
                 }
             }
-        })();
+        })
         """
 
-        wv.evaluateJavaScript(script) { _, error in
-            if let error = error {
+        wv.callAsyncJavaScript(
+            script,
+            arguments: ["username": credential.username, "password": credential.password],
+            in: nil,
+            in: .page
+        ) { result in
+            if case .failure(let error) = result {
                 print("[WebContentPanel] Autofill error: \(error)")
+            }
+        }
+    }
+
+}
+
+// MARK: - Resizable Divider
+
+struct ResizableDivider: View {
+    @Binding var primaryWidth: CGFloat?
+    let totalWidth: CGFloat
+
+    @State private var dragStartWidth: CGFloat = 0
+
+    private let dividerWidth: CGFloat = 8
+    private let minWidth: CGFloat = 200  // Minimum for either panel
+
+    private var currentPrimaryWidth: CGFloat {
+        primaryWidth ?? (totalWidth * 0.5)
+    }
+
+    var body: some View {
+        ZStack {
+            // Background hit area
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor).opacity(0.5))
+                .frame(width: dividerWidth)
+
+            // Visible handle
+            RoundedRectangle(cornerRadius: 2)
+                .fill(Color.secondary.opacity(0.6))
+                .frame(width: 4, height: 40)
+        }
+        .frame(width: dividerWidth)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            if hovering {
+                NSCursor.resizeLeftRight.push()
+            } else {
+                NSCursor.pop()
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    if dragStartWidth == 0 {
+                        dragStartWidth = currentPrimaryWidth
+                    }
+
+                    let newWidth = dragStartWidth + value.translation.width
+
+                    // Simple clamp: keep both panels at least minWidth
+                    let clampedWidth = max(minWidth, min(newWidth, totalWidth - dividerWidth - minWidth))
+                    primaryWidth = clampedWidth
+                }
+                .onEnded { _ in
+                    dragStartWidth = 0
+                }
+        )
+        .onTapGesture(count: 2) {
+            // Double-click to reset to 50/50
+            withAnimation(.easeInOut(duration: 0.2)) {
+                primaryWidth = nil
             }
         }
     }
@@ -332,7 +409,8 @@ struct WebPanel: View {
                     onLoginFormDetected: { _ in },
                     onBecameActive: {
                         onActivate()
-                    }
+                    },
+                    alwaysBranch: node.isPinned
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -498,7 +576,7 @@ struct EmptyStateView: View {
                 .foregroundStyle(.tertiary)
                 .multilineTextAlignment(.center)
 
-            Text("Press ⌘⇧J to search")
+            Text("Press ⌘⇧P to search")
                 .font(.caption)
                 .foregroundStyle(.quaternary)
                 .padding(.top, 8)

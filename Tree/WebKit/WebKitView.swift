@@ -18,6 +18,7 @@ struct WebKitView: NSViewRepresentable {
     let onCredentialsCaptured: ((String, String, String) -> Void)?  // host, username, password
     let onLoginFormDetected: ((String) -> Void)?  // host
     let onBecameActive: (() -> Void)?  // Called when WebView gains focus
+    let alwaysBranch: Bool  // When true, all link clicks create child nodes (focus mode)
 
     init(
         webView: WKWebView,
@@ -28,7 +29,8 @@ struct WebKitView: NSViewRepresentable {
         onNavigationStateChange: ((Bool, Bool) -> Void)? = nil,
         onCredentialsCaptured: ((String, String, String) -> Void)? = nil,
         onLoginFormDetected: ((String) -> Void)? = nil,
-        onBecameActive: (() -> Void)? = nil
+        onBecameActive: (() -> Void)? = nil,
+        alwaysBranch: Bool = false
     ) {
         self.webView = webView
         self.onTitleChange = onTitleChange
@@ -39,6 +41,7 @@ struct WebKitView: NSViewRepresentable {
         self.onCredentialsCaptured = onCredentialsCaptured
         self.onLoginFormDetected = onLoginFormDetected
         self.onBecameActive = onBecameActive
+        self.alwaysBranch = alwaysBranch
     }
 
     func makeNSView(context: Context) -> WebViewContainer {
@@ -67,6 +70,7 @@ struct WebKitView: NSViewRepresentable {
         context.coordinator.onCreateChild = onCreateChild
         context.coordinator.onFaviconChange = onFaviconChange
         context.coordinator.onNavigationStateChange = onNavigationStateChange
+        context.coordinator.alwaysBranch = alwaysBranch
 
         // Update focus callback
         nsView.onBecameActive = onBecameActive
@@ -94,7 +98,8 @@ struct WebKitView: NSViewRepresentable {
             onFaviconChange: onFaviconChange,
             onNavigationStateChange: onNavigationStateChange,
             onCredentialsCaptured: onCredentialsCaptured,
-            onLoginFormDetected: onLoginFormDetected
+            onLoginFormDetected: onLoginFormDetected,
+            alwaysBranch: alwaysBranch
         )
     }
 
@@ -104,6 +109,7 @@ struct WebKitView: NSViewRepresentable {
         var onCreateChild: (URL) -> Void
         var onFaviconChange: (Data?) -> Void
         var onNavigationStateChange: ((Bool, Bool) -> Void)?
+        var alwaysBranch: Bool
         weak var webViewRef: WKWebView?
         weak var containerRef: WebViewContainer?
 
@@ -119,17 +125,25 @@ struct WebKitView: NSViewRepresentable {
             onFaviconChange: @escaping (Data?) -> Void,
             onNavigationStateChange: ((Bool, Bool) -> Void)?,
             onCredentialsCaptured: ((String, String, String) -> Void)?,
-            onLoginFormDetected: ((String) -> Void)?
+            onLoginFormDetected: ((String) -> Void)?,
+            alwaysBranch: Bool
         ) {
             self.onTitleChange = onTitleChange
             self.onURLChange = onURLChange
             self.onCreateChild = onCreateChild
             self.onFaviconChange = onFaviconChange
             self.onNavigationStateChange = onNavigationStateChange
+            self.alwaysBranch = alwaysBranch
             super.init()
         }
 
         func setupObservers(for webView: WKWebView) {
+            // Invalidate existing observers before creating new ones to prevent duplicates
+            titleObservation?.invalidate()
+            urlObservation?.invalidate()
+            canGoBackObservation?.invalidate()
+            canGoForwardObservation?.invalidate()
+
             titleObservation = webView.observe(\.title, options: [.new]) { [weak self] webView, _ in
                 guard let self else { return }
                 let handler = self.onTitleChange
@@ -176,11 +190,45 @@ struct WebKitView: NSViewRepresentable {
             decidePolicyFor navigationAction: WKNavigationAction,
             decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
         ) {
-            // Check for Cmd+Click to branch
+            let currentURL = webView.url
+            let requestURL = navigationAction.request.url
+            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? false
+            // Check if this navigation was triggered from within the page (user clicked something)
+            let hasSourceFrame = navigationAction.sourceFrame != nil
+
+            // Only intercept main frame navigations
+            guard isMainFrame else {
+                decisionHandler(.allow)
+                return
+            }
+
+            // Check for Cmd+Click - always branch for link activations
             if navigationAction.navigationType == .linkActivated,
                navigationAction.modifierFlags.contains(.command),
-               let url = navigationAction.request.url {
-                // Cmd+Click: Create child node instead of navigating
+               let url = requestURL {
+                onCreateChild(url)
+                decisionHandler(.cancel)
+                return
+            }
+
+            // When alwaysBranch is enabled (pinned node), branch on user-initiated navigations
+            // Only branch if:
+            // - alwaysBranch is true (pinned node)
+            // - There's already a page loaded (currentURL exists)
+            // - The navigation has a source frame (user clicked something on the page)
+            // - It's a link click or JS navigation
+            // - The URL is different from current
+            if alwaysBranch,
+               let url = requestURL,
+               let current = currentURL,
+               hasSourceFrame,
+               url.absoluteString != current.absoluteString,
+               navigationAction.navigationType == .linkActivated || navigationAction.navigationType == .other {
+                // Skip same-page anchors
+                if url.host == current.host && url.path == current.path && url.fragment != nil {
+                    decisionHandler(.allow)
+                    return
+                }
                 onCreateChild(url)
                 decisionHandler(.cancel)
                 return
